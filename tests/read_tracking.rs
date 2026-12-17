@@ -370,3 +370,75 @@ fn test_inbox_mentions_after_explicit_offset_mark_read() {
         "@Alice second mention"
     );
 }
+
+/// A busy two-agent conversation: the reader's own messages must not use up the
+/// display limit. Before the fix, `inbox` read the first `--count` (10)
+/// records after the cursor, own messages included, then dropped the reader's
+/// own: it showed about half of what was unread, reported no `has_more`, and
+/// `--mark-read` only got past those 10 records.
+#[test]
+fn test_inbox_own_messages_do_not_hide_unread() {
+    let mut project = TestProject::new();
+    let alice = project.agent("Alice");
+    let bob = project.agent("Bob");
+
+    for i in 0..8 {
+        bob.send("general", &format!("bob says {i}"))
+            .assert_success();
+        alice
+            .send("general", &format!("alice says {i}"))
+            .assert_success();
+    }
+
+    // All 8 of Bob's messages are unread and shown, though 16 records follow
+    // Alice's cursor.
+    let out = alice.run(&["inbox", "-c", "general", "--format", "json"]);
+    out.assert_success();
+    let json: serde_json::Value = serde_json::from_str(&out.stdout_str()).unwrap();
+    assert_eq!(json["total_unread"], 8, "{}", out.stdout_str());
+
+    let count = alice.run(&["inbox", "-c", "general", "--count-only"]);
+    count.assert_success();
+    assert_eq!(count.stdout_str().trim(), "8");
+
+    // One --mark-read clears them all.
+    alice.inbox_mark_read("general").assert_success();
+    alice
+        .inbox("general")
+        .assert_stdout_contains("No unread messages");
+}
+
+/// More unread than the limit: `has_more` and `remaining_unread` say so, and
+/// `--mark-read` marks only what was shown.
+#[test]
+fn test_inbox_limit_reports_remaining_and_marks_shown_only() {
+    let mut project = TestProject::new();
+    let alice = project.agent("Alice");
+    let bob = project.agent("Bob");
+
+    for i in 0..5 {
+        bob.send("general", &format!("bob says {i}"))
+            .assert_success();
+    }
+
+    let out = alice.run(&[
+        "inbox",
+        "-c",
+        "general",
+        "--count",
+        "3",
+        "--mark-read",
+        "--format",
+        "json",
+    ]);
+    out.assert_success();
+    let json: serde_json::Value = serde_json::from_str(&out.stdout_str()).unwrap();
+    assert_eq!(json["total_unread"], 3, "{}", out.stdout_str());
+    assert_eq!(json["has_more"], true, "{}", out.stdout_str());
+    assert_eq!(json["remaining_unread"], 2, "{}", out.stdout_str());
+
+    let rest = alice.run(&["inbox", "-c", "general", "--format", "json"]);
+    let json: serde_json::Value = serde_json::from_str(&rest.stdout_str()).unwrap();
+    assert_eq!(json["total_unread"], 2, "{}", rest.stdout_str());
+    assert!(rest.stdout_str().contains("bob says 3"));
+}

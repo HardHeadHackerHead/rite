@@ -134,7 +134,13 @@ pub fn run(env: &Env, options: InboxOptions, explicit_agent: Option<&str>) -> Re
 
         let history_options = HistoryOptions {
             channel: Some(channel.clone()),
-            count: options.count,
+            // Read every unread record. The display limits (`count`,
+            // `limit_per_channel`) are applied below, after the agent's own
+            // and system messages are dropped. Limiting here first made a
+            // busy DM, where half the records are the reader's own, show only
+            // part of what is unread, report no `has_more`, and advance
+            // `--mark-read` only past that part.
+            count: usize::MAX,
             follow: false,
             timeout: None,
             follow_count: None,
@@ -157,12 +163,6 @@ pub fn run(env: &Env, options: InboxOptions, explicit_agent: Option<&str>) -> Re
 
         let output: HistoryOutput = history::run_with_output(env, history_options)?;
 
-        // Track if history truncated results due to count limit
-        // (total_available is the count before the limit was applied)
-        if output.total_available > output.messages.len() {
-            total_remaining += output.total_available - output.messages.len();
-        }
-
         // Filter out the current agent's own messages and system messages
         let filtered_messages: Vec<_> = output
             .messages
@@ -183,12 +183,11 @@ pub fn run(env: &Env, options: InboxOptions, explicit_agent: Option<&str>) -> Re
 
         let total_filtered = filtered_messages.len();
 
-        // Apply per-channel limit if specified
-        let displayed_messages: Vec<Message> = if let Some(limit) = options.limit_per_channel {
-            filtered_messages.into_iter().take(limit).collect()
-        } else {
-            filtered_messages
-        };
+        // Limit what is shown, counting only other agents' messages. An
+        // explicit `--limit-per-channel` sets the limit; otherwise `--count`
+        // does, per channel, as it did when it was passed to the history read.
+        let limit = options.limit_per_channel.unwrap_or(options.count);
+        let displayed_messages: Vec<Message> = filtered_messages.into_iter().take(limit).collect();
 
         let was_truncated = displayed_messages.len() < total_filtered;
         if was_truncated {
@@ -246,7 +245,8 @@ pub fn run(env: &Env, options: InboxOptions, explicit_agent: Option<&str>) -> Re
 
     // Handle count-only mode
     if options.count_only {
-        println!("{}", total_unread);
+        // Every unread message, not only the ones a listing would show.
+        println!("{}", total_unread + total_remaining);
         return Ok(());
     }
 
@@ -312,7 +312,11 @@ pub fn run(env: &Env, options: InboxOptions, explicit_agent: Option<&str>) -> Re
 
             if options.mark_read {
                 println!();
-                println!("{} Marked all as read", "✓".green());
+                if has_more {
+                    println!("{} Marked the messages shown as read", "✓".green());
+                } else {
+                    println!("{} Marked all as read", "✓".green());
+                }
             } else if !has_more {
                 println!();
                 println!(
